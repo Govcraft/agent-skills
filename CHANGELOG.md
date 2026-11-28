@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changes
+
+- Accept runtime-specific top-level frontmatter fields, such as `disable-model-invocation`, as warnings with the new `--lenient` flag on `validate` and `list`. Strict validation remains the default (#9).
+- Report unknown top-level fields during lenient library loading as `LoadDiagnostic::UnknownField` instead of failing (#9).
+- Report unknown top-level fields as `ParseError::UnknownFields`, listing every field with a suggestion for likely misspellings, instead of a generic YAML error. The CLI hint now explains `metadata` and `--lenient` (#9).
+- Implement `Display` for `LoadDiagnostic`.
+- Remove redundant `homepage` manifest fields.
+
+### Compatibility
+
+`ParseError` gains a variant and is now `#[non_exhaustive]`, a breaking change for exhaustive matches. Callers that matched unknown fields as `ParseError::InvalidYaml` should match `ParseError::UnknownFields`. `SkillDirectory::load_lenient` now accepts unknown top-level fields. The 0.5.0 advice to move custom fields into `metadata` does not apply to fields that an agent runtime reads at the top level; use lenient loading for those.
+
 ## 0.5.0 (CLI) / 0.3.0 (library) - 2026-10-14
 
 ## Agent Skills conformance and interoperability
