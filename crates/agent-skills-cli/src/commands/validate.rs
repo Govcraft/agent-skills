@@ -3,11 +3,13 @@
 use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 
-use agent_skills::SkillDirectory;
+use agent_skills::LoadDiagnostic;
 
+use super::LoadPolicy;
 use crate::color::{self, ColorConfig};
 use crate::error::CliError;
 use crate::output_mode::OutputMode;
+use crate::warning;
 
 /// Reads paths from the given source (file path or "-" for stdin).
 fn read_paths(path_arg: &str) -> Result<Vec<PathBuf>, CliError> {
@@ -50,7 +52,9 @@ fn read_paths_from_stdin() -> Result<Vec<PathBuf>, CliError> {
 
 /// Validates skill directories.
 ///
-/// Outputs "Valid skill: <path>" to stderr on success (respects output mode).
+/// Outputs a success line per skill to stderr (respects output mode). Under
+/// [`LoadPolicy::Lenient`], nonfatal diagnostics are written to stderr as
+/// warnings and do not cause failure.
 ///
 /// # Errors
 ///
@@ -60,6 +64,7 @@ fn read_paths_from_stdin() -> Result<Vec<PathBuf>, CliError> {
 /// - Reading from stdin fails
 pub fn run(
     path_arg: &str,
+    policy: LoadPolicy,
     output_mode: OutputMode,
     color_config: ColorConfig,
 ) -> Result<(), CliError> {
@@ -72,7 +77,8 @@ pub fn run(
             eprintln!("{count_info} Validating: {colored_name}");
         }
 
-        validate_single(path)?;
+        let diagnostics = validate_single(path, policy)?;
+        warning::emit(path, &diagnostics, output_mode, color_config);
 
         if output_mode.show_info() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("skill");
@@ -86,16 +92,16 @@ pub fn run(
     Ok(())
 }
 
-/// Validates a single skill path.
-fn validate_single(skill_path: &Path) -> Result<(), CliError> {
+/// Validates a single skill path, returning any nonfatal diagnostics.
+fn validate_single(skill_path: &Path, policy: LoadPolicy) -> Result<Vec<LoadDiagnostic>, CliError> {
     let skill_path = super::resolve_skill_path(skill_path)?;
 
-    SkillDirectory::load(&skill_path).map_err(|e| CliError::LoadError {
+    let loaded = super::load_skill(&skill_path, policy).map_err(|source| CliError::LoadError {
         path: skill_path.clone(),
-        message: e.to_string(),
+        source,
     })?;
 
-    Ok(())
+    Ok(loaded.diagnostics)
 }
 
 #[cfg(test)]
@@ -131,6 +137,7 @@ description: Test skill.
             let skill_dir = create_skill_dir(temp, "my-skill", &minimal_skill_content("my-skill"));
             let result = run(
                 skill_dir.to_str().unwrap_or("."),
+                LoadPolicy::Strict,
                 OutputMode::Quiet,
                 ColorConfig::default(),
             );
@@ -146,6 +153,7 @@ description: Test skill.
             let skill_dir = create_skill_dir(temp, "my-skill", "invalid content");
             let result = run(
                 skill_dir.to_str().unwrap_or("."),
+                LoadPolicy::Strict,
                 OutputMode::Quiet,
                 ColorConfig::default(),
             );
@@ -157,6 +165,7 @@ description: Test skill.
     fn run_fails_for_nonexistent_path() {
         let result = run(
             "/nonexistent/path",
+            LoadPolicy::Strict,
             OutputMode::Quiet,
             ColorConfig::default(),
         );
@@ -177,11 +186,71 @@ description: Test skill.
             let skill_md = skill_dir.join("SKILL.md");
             let result = run(
                 skill_md.to_str().unwrap_or("."),
+                LoadPolicy::Strict,
                 OutputMode::Quiet,
                 ColorConfig::default(),
             );
             assert!(result.is_ok());
         }
+    }
+
+    const RUNTIME_FIELD_SKILL: &str = "---
+name: my-skill
+description: Test skill.
+disable-model-invocation: true
+---
+# Instructions
+";
+
+    #[test]
+    fn strict_validation_rejects_runtime_fields() -> std::io::Result<()> {
+        let temp = TempDir::new()?;
+        let skill_dir = create_skill_dir(&temp, "my-skill", RUNTIME_FIELD_SKILL);
+        let result = validate_single(&skill_dir, LoadPolicy::Strict);
+        assert!(matches!(
+            result,
+            Err(CliError::LoadError {
+                source: agent_skills::LoadError::ParseError(
+                    agent_skills::ParseError::UnknownFields(_)
+                ),
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn lenient_validation_returns_runtime_field_warnings() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp = TempDir::new()?;
+        let skill_dir = create_skill_dir(&temp, "my-skill", RUNTIME_FIELD_SKILL);
+        let diagnostics = validate_single(&skill_dir, LoadPolicy::Lenient)?;
+        assert_eq!(
+            diagnostics,
+            [LoadDiagnostic::UnknownField(
+                agent_skills::UnknownField::new("disable-model-invocation")
+            )]
+        );
+        let path = skill_dir.to_str().ok_or("non-UTF-8 temp path")?;
+        run(
+            path,
+            LoadPolicy::Lenient,
+            OutputMode::Quiet,
+            ColorConfig::default(),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn lenient_validation_still_rejects_invalid_yaml() -> std::io::Result<()> {
+        let temp = TempDir::new()?;
+        let skill_dir = create_skill_dir(
+            &temp,
+            "my-skill",
+            "---\nname: my-skill\ndescription [bad\n---\n",
+        );
+        assert!(validate_single(&skill_dir, LoadPolicy::Lenient).is_err());
+        Ok(())
     }
 
     #[test]
@@ -201,7 +270,7 @@ description: Test skill.
         let temp = temp.as_ref();
         if let Some(temp) = temp {
             let skill_dir = create_skill_dir(temp, "my-skill", &minimal_skill_content("my-skill"));
-            let result = validate_single(&skill_dir);
+            let result = validate_single(&skill_dir, LoadPolicy::Strict);
             assert!(result.is_ok());
         }
     }
@@ -212,7 +281,7 @@ description: Test skill.
         let temp = temp.as_ref();
         if let Some(temp) = temp {
             let skill_dir = create_skill_dir(temp, "my-skill", "invalid content");
-            let result = validate_single(&skill_dir);
+            let result = validate_single(&skill_dir, LoadPolicy::Strict);
             assert!(result.is_err());
             if let Err(CliError::LoadError { .. }) = result {
                 // Expected

@@ -80,9 +80,9 @@ pub fn run(
             message: e.to_string(),
         })?;
 
-        let dir = SkillDirectory::load(&skill_path).map_err(|e| CliError::LoadError {
+        let dir = SkillDirectory::load(&skill_path).map_err(|source| CliError::LoadError {
             path: skill_path.clone(),
-            message: e.to_string(),
+            source,
         })?;
 
         let skill = dir.skill();

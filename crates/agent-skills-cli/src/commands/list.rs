@@ -3,10 +3,10 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use agent_skills::SkillDirectory;
 use serde::Serialize;
 use textwrap::{Options, core::display_width, wrap};
 
+use super::LoadPolicy;
 use crate::color::{self, ColorConfig};
 use crate::error::CliError;
 use crate::output_mode::OutputMode;
@@ -37,6 +37,40 @@ pub enum ListOutputMode {
     NamesOnly,
 }
 
+/// Whether and how the list command reports validation results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CheckMode {
+    /// List loadable skills without validation status (default).
+    #[default]
+    Off,
+    /// Show every skill with its validation status.
+    All,
+    /// Show only skills that fail validation.
+    FailedOnly,
+}
+
+impl CheckMode {
+    /// Selects the mode from the `--check` and `--failed` flags.
+    ///
+    /// `--failed` implies `--check`.
+    #[must_use]
+    pub const fn from_flags(check: bool, failed: bool) -> Self {
+        if failed {
+            Self::FailedOnly
+        } else if check {
+            Self::All
+        } else {
+            Self::Off
+        }
+    }
+
+    /// Returns true if validation status is reported.
+    #[must_use]
+    pub const fn validates(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
 /// Information about a discovered skill.
 #[derive(Serialize)]
 pub struct SkillInfo {
@@ -49,6 +83,9 @@ pub struct SkillInfo {
     /// Error message if validation failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// Nonfatal diagnostics reported by lenient loading.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
 }
 
 /// Lists skills in a directory.
@@ -61,8 +98,8 @@ pub struct SkillInfo {
 pub fn run(
     directory: &Path,
     recursive: bool,
-    validate: bool,
-    failed_only: bool,
+    check: CheckMode,
+    policy: LoadPolicy,
     list_mode: ListOutputMode,
     output_mode: OutputMode,
     color_config: ColorConfig,
@@ -73,7 +110,8 @@ pub fn run(
         });
     }
 
-    let skills = discover_skills(directory, recursive, validate)?;
+    let failed_only = check == CheckMode::FailedOnly;
+    let skills = discover_skills(directory, recursive, check.validates(), policy)?;
 
     // Filter to only failed skills if requested
     let skills: Vec<_> = if failed_only {
@@ -182,12 +220,7 @@ fn format_short(skills: &[SkillInfo], color_config: ColorConfig) -> String {
     let mut output = String::new();
 
     for skill in skills {
-        // Show validation symbol if validation was performed
-        let symbol = match skill.valid {
-            Some(true) => format!("{} ", color::success_symbol(color_config)),
-            Some(false) => format!("{} ", color::error_symbol(color_config)),
-            None => String::new(),
-        };
+        let symbol = status_symbol(skill, color_config);
 
         let colored_name = color::skill_name(&skill.name, color_config);
         let truncated = if skill.valid == Some(false) {
@@ -233,12 +266,7 @@ fn format_long(skills: &[SkillInfo], color_config: ColorConfig) -> String {
             output.push('\n');
         }
 
-        // Show validation symbol if validation was performed
-        let symbol = match skill.valid {
-            Some(true) => format!("{} ", color::success_symbol(color_config)),
-            Some(false) => format!("{} ", color::error_symbol(color_config)),
-            None => String::new(),
-        };
+        let symbol = status_symbol(skill, color_config);
 
         let colored_name = color::skill_name(&skill.name, color_config);
         let path_line = format!("{}Path: {}", DESCRIPTION_INDENT, skill.path);
@@ -257,9 +285,26 @@ fn format_long(skills: &[SkillInfo], color_config: ColorConfig) -> String {
             wrap_text(&skill.description, WRAP_WIDTH, DESCRIPTION_INDENT)
         };
         let _ = writeln!(output, "{content}");
+        for warning in &skill.warnings {
+            let _ = writeln!(output, "{DESCRIPTION_INDENT}Warning: {warning}");
+        }
     }
 
     output
+}
+
+/// Returns the validation status symbol followed by a space, if validated.
+///
+/// Valid skills with lenient-loading warnings show a warning symbol.
+fn status_symbol(skill: &SkillInfo, color_config: ColorConfig) -> String {
+    match skill.valid {
+        Some(true) if skill.warnings.is_empty() => {
+            format!("{} ", color::success_symbol(color_config))
+        }
+        Some(true) => format!("{} ", color::warning_symbol(color_config)),
+        Some(false) => format!("{} ", color::error_symbol(color_config)),
+        None => String::new(),
+    }
 }
 
 /// Formats skills as paths only, one per line.
@@ -321,10 +366,11 @@ fn discover_skills(
     directory: &Path,
     recursive: bool,
     validate: bool,
+    policy: LoadPolicy,
 ) -> Result<Vec<SkillInfo>, CliError> {
     let mut skills = Vec::new();
 
-    discover_skills_in_dir(directory, recursive, validate, &mut skills)?;
+    discover_skills_in_dir(directory, recursive, validate, policy, &mut skills)?;
 
     skills.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(skills)
@@ -335,6 +381,7 @@ fn discover_skills_in_dir(
     directory: &Path,
     recursive: bool,
     validate: bool,
+    policy: LoadPolicy,
     skills: &mut Vec<SkillInfo>,
 ) -> Result<(), CliError> {
     let entries = std::fs::read_dir(directory).map_err(|e| CliError::IoError {
@@ -356,15 +403,15 @@ fn discover_skills_in_dir(
             // Check if this directory is a skill (has SKILL.md)
             let skill_md = path.join("SKILL.md");
             if skill_md.exists() {
-                match SkillDirectory::load(&path) {
-                    Ok(dir) => {
-                        let skill = dir.skill();
+                match super::load_skill(&path, policy) {
+                    Ok(loaded) => {
                         skills.push(SkillInfo {
-                            name: skill.name().as_str().to_string(),
-                            description: skill.description().as_str().to_string(),
+                            name: loaded.name,
+                            description: loaded.description,
                             path: path.display().to_string(),
                             valid: if validate { Some(true) } else { None },
                             error: None,
+                            warnings: loaded.diagnostics.iter().map(ToString::to_string).collect(),
                         });
                     }
                     Err(e) if validate => {
@@ -380,6 +427,7 @@ fn discover_skills_in_dir(
                             path: path.display().to_string(),
                             valid: Some(false),
                             error: Some(e.to_string()),
+                            warnings: Vec::new(),
                         });
                     }
                     Err(_) => {
@@ -390,7 +438,7 @@ fn discover_skills_in_dir(
 
             // Recurse into subdirectories if requested
             if recursive {
-                discover_skills_in_dir(&path, recursive, validate, skills)?;
+                discover_skills_in_dir(&path, recursive, validate, policy, skills)?;
             }
         }
     }
@@ -412,6 +460,7 @@ mod tests {
             description: description.to_string(),
             valid: None,
             error: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -563,7 +612,7 @@ description: {description}
             )
             .map_err(CliError::from)?;
         }
-        let skills = discover_skills(temp.path(), false, false)?;
+        let skills = discover_skills(temp.path(), false, false, LoadPolicy::Strict)?;
         assert_eq!(skills.len(), 3);
         let output = format_short(&skills, ColorConfig::new(false));
         for character in ["é", "界", "🦀"] {
@@ -808,7 +857,7 @@ description: {description}
         if let Some(temp) = temp.as_ref() {
             create_skill_dir(temp.path(), "my-skill");
 
-            let skills = discover_skills(temp.path(), false, false);
+            let skills = discover_skills(temp.path(), false, false, LoadPolicy::Strict);
             assert!(skills.is_ok());
             let skills = skills.ok();
             if let Some(skills) = skills {
@@ -822,7 +871,7 @@ description: {description}
     fn discover_skills_returns_empty_for_empty_directory() {
         let temp = TempDir::new().ok();
         if let Some(temp) = temp.as_ref() {
-            let skills = discover_skills(temp.path(), false, false);
+            let skills = discover_skills(temp.path(), false, false, LoadPolicy::Strict);
             assert!(skills.is_ok());
             let skills = skills.ok();
             if let Some(skills) = skills {
@@ -840,8 +889,9 @@ description: {description}
             fs::create_dir(&nested).ok();
             create_skill_dir(&nested, "nested-skill");
 
-            let skills_non_recursive = discover_skills(temp.path(), false, false);
-            let skills_recursive = discover_skills(temp.path(), true, false);
+            let skills_non_recursive =
+                discover_skills(temp.path(), false, false, LoadPolicy::Strict);
+            let skills_recursive = discover_skills(temp.path(), true, false, LoadPolicy::Strict);
 
             assert!(skills_non_recursive.is_ok());
             assert!(skills_recursive.is_ok());
@@ -864,7 +914,7 @@ description: {description}
             create_skill_dir(temp.path(), "a-skill");
             create_skill_dir(temp.path(), "m-skill");
 
-            let skills = discover_skills(temp.path(), false, false);
+            let skills = discover_skills(temp.path(), false, false, LoadPolicy::Strict);
             assert!(skills.is_ok());
             let skills = skills.ok();
             if let Some(skills) = skills {
@@ -882,8 +932,8 @@ description: {description}
         let result = run(
             Path::new("/nonexistent/path"),
             false,
-            false,
-            false,
+            CheckMode::Off,
+            LoadPolicy::Strict,
             ListOutputMode::Short,
             OutputMode::Normal,
             ColorConfig::default(),
@@ -903,8 +953,8 @@ description: {description}
             let result = run(
                 temp.path(),
                 false,
-                false,
-                false,
+                CheckMode::Off,
+                LoadPolicy::Strict,
                 ListOutputMode::Short,
                 OutputMode::Quiet,
                 ColorConfig::default(),
@@ -927,8 +977,8 @@ description: {description}
             let result = run(
                 temp.path(),
                 false,
-                false,
-                false,
+                CheckMode::Off,
+                LoadPolicy::Strict,
                 ListOutputMode::Short,
                 OutputMode::Quiet,
                 ColorConfig::default(),
@@ -946,8 +996,8 @@ description: {description}
             let result = run(
                 temp.path(),
                 false,
-                false,
-                false,
+                CheckMode::Off,
+                LoadPolicy::Strict,
                 ListOutputMode::Long,
                 OutputMode::Quiet,
                 ColorConfig::default(),
@@ -965,8 +1015,8 @@ description: {description}
             let result = run(
                 temp.path(),
                 false,
-                false,
-                false,
+                CheckMode::Off,
+                LoadPolicy::Strict,
                 ListOutputMode::PathsOnly,
                 OutputMode::Quiet,
                 ColorConfig::default(),
@@ -984,8 +1034,8 @@ description: {description}
             let result = run(
                 temp.path(),
                 false,
-                false,
-                false,
+                CheckMode::Off,
+                LoadPolicy::Strict,
                 ListOutputMode::NamesOnly,
                 OutputMode::Quiet,
                 ColorConfig::default(),
@@ -1002,11 +1052,98 @@ description: {description}
             path: "/path/to/skill".to_string(),
             valid: None,
             error: None,
+            warnings: Vec::new(),
         };
         let json = serde_json::to_string(&info)?;
         assert!(json.contains("\"name\":\"test-skill\""));
         assert!(json.contains("\"description\":\"A test skill.\""));
         assert!(json.contains("\"path\":\"/path/to/skill\""));
+        Ok(())
+    }
+
+    const RUNTIME_FIELD_SKILL: &str = "---
+name: runtime-skill
+description: Uses a runtime field.
+disable-model-invocation: true
+---
+# Instructions
+";
+
+    fn create_runtime_field_skill(dir: &Path) -> std::io::Result<()> {
+        let skill_dir = dir.join("runtime-skill");
+        fs::create_dir_all(&skill_dir)?;
+        fs::write(skill_dir.join("SKILL.md"), RUNTIME_FIELD_SKILL)
+    }
+
+    #[test]
+    fn check_mode_from_flags() {
+        assert_eq!(CheckMode::from_flags(false, false), CheckMode::Off);
+        assert_eq!(CheckMode::from_flags(true, false), CheckMode::All);
+        assert_eq!(CheckMode::from_flags(false, true), CheckMode::FailedOnly);
+        assert_eq!(CheckMode::from_flags(true, true), CheckMode::FailedOnly);
+        assert!(!CheckMode::Off.validates());
+        assert!(CheckMode::All.validates());
+        assert!(CheckMode::FailedOnly.validates());
+    }
+
+    #[test]
+    fn strict_check_marks_runtime_field_skill_invalid() -> Result<(), CliError> {
+        let temp = TempDir::new().map_err(CliError::from)?;
+        create_runtime_field_skill(temp.path()).map_err(CliError::from)?;
+        let skills = discover_skills(temp.path(), false, true, LoadPolicy::Strict)?;
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].valid, Some(false));
+        assert!(
+            skills[0]
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("disable-model-invocation"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lenient_check_marks_runtime_field_skill_valid_with_warning() -> Result<(), CliError> {
+        let temp = TempDir::new().map_err(CliError::from)?;
+        create_runtime_field_skill(temp.path()).map_err(CliError::from)?;
+        let skills = discover_skills(temp.path(), false, true, LoadPolicy::Lenient)?;
+        assert_eq!(skills.len(), 1);
+        let skill = &skills[0];
+        assert_eq!(skill.valid, Some(true));
+        assert_eq!(skill.name, "runtime-skill");
+        assert_eq!(skill.warnings.len(), 1);
+        assert!(skill.warnings[0].contains("disable-model-invocation"));
+
+        let short = format_short(&skills, ColorConfig::new(false));
+        assert!(short.starts_with(color::WARNING), "{short}");
+        let long = format_long(&skills, ColorConfig::new(false));
+        assert!(
+            long.contains("  Warning: unknown frontmatter field"),
+            "{long}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lenient_listing_without_check_includes_runtime_field_skill() -> Result<(), CliError> {
+        let temp = TempDir::new().map_err(CliError::from)?;
+        create_runtime_field_skill(temp.path()).map_err(CliError::from)?;
+        assert_eq!(
+            discover_skills(temp.path(), false, false, LoadPolicy::Strict)?.len(),
+            0
+        );
+        let skills = discover_skills(temp.path(), false, false, LoadPolicy::Lenient)?;
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].valid, None);
+        Ok(())
+    }
+
+    #[test]
+    fn skill_info_serializes_warnings_only_when_present() -> Result<(), serde_json::Error> {
+        let mut info = skill_info("test-skill", "/path", "Test.");
+        assert!(!serde_json::to_string(&info)?.contains("warnings"));
+        info.warnings = vec!["unknown frontmatter field 'model'".to_string()];
+        assert!(serde_json::to_string(&info)?.contains("\"warnings\":["));
         Ok(())
     }
 
