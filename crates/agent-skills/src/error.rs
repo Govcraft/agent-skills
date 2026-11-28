@@ -4,10 +4,12 @@ use std::fmt;
 
 use crate::compatibility::CompatibilityError;
 use crate::description::SkillDescriptionError;
+use crate::fields::{KNOWN_FIELDS, UnknownField};
 use crate::name::SkillNameError;
 
 /// Error returned when parsing a SKILL.md file fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParseError {
     /// The content doesn't start with the frontmatter delimiter.
     MissingFrontmatter,
@@ -18,6 +20,11 @@ pub enum ParseError {
         /// The error message from the YAML parser.
         message: String,
     },
+    /// Top-level frontmatter fields outside the specification are present.
+    ///
+    /// Fields are listed in document order. Custom properties belong in
+    /// `metadata`; runtime-specific fields can be accepted with lenient loading.
+    UnknownFields(Vec<UnknownField>),
     /// A required field is missing.
     MissingField {
         /// The name of the missing field.
@@ -46,6 +53,7 @@ impl fmt::Display for ParseError {
             Self::InvalidYaml { message } => {
                 write!(f, "invalid YAML in frontmatter: {message}")
             }
+            Self::UnknownFields(fields) => write_unknown_fields(f, fields),
             Self::MissingField { field } => {
                 write!(f, "missing required field '{field}' in frontmatter")
             }
@@ -54,6 +62,23 @@ impl fmt::Display for ParseError {
             Self::InvalidCompatibility(e) => write!(f, "invalid compatibility: {e}"),
         }
     }
+}
+
+/// Writes an unknown-field error naming each field and the allowed fields.
+fn write_unknown_fields(f: &mut fmt::Formatter<'_>, fields: &[UnknownField]) -> fmt::Result {
+    let noun = if fields.len() == 1 { "field" } else { "fields" };
+    write!(f, "unknown frontmatter {noun} ")?;
+    for (index, field) in fields.iter().enumerate() {
+        if index > 0 {
+            f.write_str(", ")?;
+        }
+        write!(f, "{field}")?;
+    }
+    write!(
+        f,
+        "; the specification allows only {}",
+        KNOWN_FIELDS.join(", ")
+    )
 }
 
 impl std::error::Error for ParseError {
@@ -187,6 +212,29 @@ mod tests {
         };
         let msg = err.to_string();
         assert!(msg.contains("expected ':'"));
+    }
+
+    #[test]
+    fn parse_error_unknown_field_names_field_and_allowed_fields() {
+        let err = ParseError::UnknownFields(vec![UnknownField::new("descripton")]);
+        assert_eq!(
+            err.to_string(),
+            "unknown frontmatter field 'descripton' (did you mean 'description'?); \
+             the specification allows only name, description, license, compatibility, \
+             metadata, allowed-tools"
+        );
+    }
+
+    #[test]
+    fn parse_error_unknown_fields_lists_every_field() {
+        let err = ParseError::UnknownFields(vec![
+            UnknownField::new("model"),
+            UnknownField::new("disable-model-invocation"),
+        ]);
+        let msg = err.to_string();
+        assert!(
+            msg.starts_with("unknown frontmatter fields 'model', 'disable-model-invocation'; ")
+        );
     }
 
     #[test]

@@ -21,6 +21,9 @@ pub const BRIGHT_RED: &str = "\x1b[91m";
 /// ANSI escape code for bright green (success indicators).
 pub const BRIGHT_GREEN: &str = "\x1b[92m";
 
+/// ANSI escape code for bright yellow (warning indicators).
+pub const BRIGHT_YELLOW: &str = "\x1b[93m";
+
 /// ANSI escape code to reset all formatting.
 pub const RESET: &str = "\x1b[0m";
 
@@ -29,6 +32,9 @@ pub const CHECKMARK: &str = "✓";
 
 /// Unicode cross symbol.
 pub const CROSS: &str = "✗";
+
+/// Unicode warning symbol.
+pub const WARNING: &str = "⚠";
 
 /// Configuration for terminal color output.
 ///
@@ -182,9 +188,56 @@ pub fn error_symbol(config: ColorConfig) -> String {
     }
 }
 
+/// Formats text with the warning label color (bright yellow).
+///
+/// # Arguments
+/// * `text` - The text to colorize
+/// * `config` - Color configuration
+///
+/// # Returns
+/// The text with ANSI codes if colors are enabled, otherwise unchanged.
+#[must_use]
+pub fn warning_label(text: &str, config: ColorConfig) -> String {
+    if config.is_enabled() {
+        format!("{BRIGHT_YELLOW}{text}{RESET}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// Returns a yellow warning symbol for nonfatal diagnostics.
+///
+/// # Arguments
+/// * `config` - Color configuration
+///
+/// # Returns
+/// A yellow warning sign if colors are enabled, otherwise a plain one.
+#[must_use]
+pub fn warning_symbol(config: ColorConfig) -> String {
+    if config.is_enabled() {
+        format!("{BRIGHT_YELLOW}{WARNING}{RESET}")
+    } else {
+        WARNING.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warning_helpers_respect_color_config() {
+        assert_eq!(warning_symbol(ColorConfig::new(false)), WARNING);
+        assert_eq!(
+            warning_label("Warning:", ColorConfig::new(false)),
+            "Warning:"
+        );
+        assert_eq!(
+            warning_symbol(ColorConfig::new(true)),
+            format!("{BRIGHT_YELLOW}{WARNING}{RESET}")
+        );
+        assert!(warning_label("Warning:", ColorConfig::new(true)).starts_with(BRIGHT_YELLOW));
+    }
 
     #[test]
     fn color_config_new_enabled() {

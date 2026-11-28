@@ -89,15 +89,18 @@ impl SkillDirectory {
         })
     }
 
-    /// Loads a skill with warnings for name length and directory mismatches.
+    /// Loads a skill with warnings for unknown top-level fields, name length,
+    /// and directory mismatches.
     ///
-    /// All other validation remains strict. The returned representation does not
-    /// weaken the invariants of [`Skill`] or [`crate::SkillName`].
+    /// Unknown top-level fields, such as runtime-specific settings, are ignored
+    /// and reported as [`crate::LoadDiagnostic::UnknownField`]. All other
+    /// validation remains strict. The returned representation does not weaken
+    /// the invariants of [`Skill`] or [`crate::SkillName`].
     ///
     /// # Errors
     ///
-    /// Returns `LoadError` for filesystem errors, malformed YAML, unknown fields,
-    /// invalid required fields, invalid name syntax, or invalid optional fields.
+    /// Returns `LoadError` for filesystem errors, malformed YAML, invalid
+    /// required fields, invalid name syntax, or invalid optional fields.
     pub fn load_lenient(path: impl AsRef<Path>) -> Result<crate::LenientSkillDirectory, LoadError> {
         crate::LenientSkillDirectory::load(path)
     }
@@ -443,7 +446,7 @@ description: Test skill.
 
         let dir = SkillDirectory::load(&skill_dir)?;
         let scripts = dir.scripts()?;
-        assert!(scripts.is_empty());
+        assert_eq!(scripts, Vec::<PathBuf>::new());
         Ok(())
     }
 

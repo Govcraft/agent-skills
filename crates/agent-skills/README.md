@@ -46,14 +46,15 @@ Validation occurs automatically during parsing. Invalid skills return descriptiv
 
 ### Load with Client Diagnostics
 
-Clients can explicitly accept overlong names and directory-name mismatches:
+Clients can explicitly accept runtime-specific top-level fields, overlong
+names, and directory-name mismatches:
 
 ```rust
 use agent_skills::SkillDirectory;
 
 let loaded = SkillDirectory::load_lenient("./downloaded-skill")?;
 for diagnostic in loaded.diagnostics() {
-    eprintln!("{diagnostic:?}");
+    eprintln!("warning: {diagnostic}");
 }
 println!("{}: {}", loaded.skill().name(), loaded.skill().description());
 ```
@@ -63,10 +64,22 @@ representation and structured `LoadDiagnostic` values. Names are preserved
 exactly without normalization; lengths count Unicode scalar values. Use
 `loaded.path()` to resolve supporting files relative to the skill directory.
 
-Only name length and directory matching become warnings. Missing or blank
-required fields, invalid name syntax, malformed YAML, unknown top-level fields,
-and invalid optional fields still fail. `Skill::parse`, `SkillDirectory::load`,
-and the CLI `validate` command remain strict.
+Only unknown top-level fields, name length, and directory matching become
+warnings. Unknown fields are ignored and reported as
+`LoadDiagnostic::UnknownField`, with a suggestion when the key looks like a
+misspelled specification field. Missing or blank required fields, invalid name
+syntax, malformed YAML, and invalid optional fields still fail.
+`Skill::parse`, `SkillDirectory::load`, and the CLI `validate` command remain
+strict unless the CLI is given `--lenient`.
+
+### Runtime-specific fields
+
+The specification defines six top-level fields. Agent runtimes add their own,
+such as Claude Code's `disable-model-invocation`, and read them only at the top
+level. Strict parsing rejects these with `ParseError::UnknownFields`. Moving them
+into `metadata` keeps a skill strictly valid, but the runtime will no longer
+see them, and `metadata` holds only string values. Keep runtime fields where
+the runtime expects them and load such skills leniently.
 
 ## Key Types
 

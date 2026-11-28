@@ -7,7 +7,67 @@ pub mod validate;
 
 use std::path::{Path, PathBuf};
 
+use agent_skills::{LoadDiagnostic, LoadError, SkillDirectory};
+
 use crate::error::CliError;
+
+/// How strictly skills are loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoadPolicy {
+    /// Enforce the Agent Skills specification exactly.
+    #[default]
+    Strict,
+    /// Accept unknown top-level fields, overlong names, and directory-name
+    /// mismatches, reporting each as a warning.
+    Lenient,
+}
+
+impl LoadPolicy {
+    /// Selects the policy from the `--lenient` flag.
+    #[must_use]
+    pub const fn from_lenient_flag(lenient: bool) -> Self {
+        if lenient { Self::Lenient } else { Self::Strict }
+    }
+}
+
+/// The parts of a loaded skill that commands report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedSkill {
+    /// The skill name as declared in frontmatter.
+    pub name: String,
+    /// The skill description.
+    pub description: String,
+    /// Nonfatal diagnostics; always empty under [`LoadPolicy::Strict`].
+    pub diagnostics: Vec<LoadDiagnostic>,
+}
+
+/// Loads a skill directory under the given policy.
+///
+/// # Errors
+///
+/// Returns the loader's [`LoadError`] when the skill is invalid under the policy.
+pub fn load_skill(path: &Path, policy: LoadPolicy) -> Result<LoadedSkill, LoadError> {
+    match policy {
+        LoadPolicy::Strict => {
+            let dir = SkillDirectory::load(path)?;
+            let skill = dir.skill();
+            Ok(LoadedSkill {
+                name: skill.name().as_str().to_string(),
+                description: skill.description().as_str().to_string(),
+                diagnostics: Vec::new(),
+            })
+        }
+        LoadPolicy::Lenient => {
+            let dir = SkillDirectory::load_lenient(path)?;
+            let skill = dir.skill();
+            Ok(LoadedSkill {
+                name: skill.name().to_string(),
+                description: skill.description().as_str().to_string(),
+                diagnostics: dir.diagnostics().to_vec(),
+            })
+        }
+    }
+}
 
 /// Resolves a skill path, handling SKILL.md files.
 ///
@@ -54,6 +114,71 @@ description: Test skill.
         );
         fs::write(skill_dir.join("SKILL.md"), content).ok();
         skill_dir
+    }
+
+    fn write_skill(temp: &TempDir, dir_name: &str, frontmatter: &str) -> std::io::Result<PathBuf> {
+        let skill_dir = temp.path().join(dir_name);
+        fs::create_dir_all(&skill_dir)?;
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            format!("---\n{frontmatter}\n---\nBody\n"),
+        )?;
+        Ok(skill_dir)
+    }
+
+    #[test]
+    fn load_policy_from_flag() {
+        assert_eq!(LoadPolicy::from_lenient_flag(false), LoadPolicy::Strict);
+        assert_eq!(LoadPolicy::from_lenient_flag(true), LoadPolicy::Lenient);
+    }
+
+    #[test]
+    fn strict_policy_rejects_runtime_fields() -> std::io::Result<()> {
+        let temp = TempDir::new()?;
+        let dir = write_skill(
+            &temp,
+            "my-skill",
+            "name: my-skill\ndescription: Test.\ndisable-model-invocation: true",
+        )?;
+        assert!(matches!(
+            load_skill(&dir, LoadPolicy::Strict),
+            Err(LoadError::ParseError(
+                agent_skills::ParseError::UnknownFields(_)
+            ))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn lenient_policy_accepts_runtime_fields_with_diagnostics()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TempDir::new()?;
+        let dir = write_skill(
+            &temp,
+            "my-skill",
+            "name: my-skill\ndescription: Test.\ndisable-model-invocation: true",
+        )?;
+        let loaded = load_skill(&dir, LoadPolicy::Lenient)?;
+        assert_eq!(loaded.name, "my-skill");
+        assert_eq!(loaded.description, "Test.");
+        assert_eq!(
+            loaded.diagnostics,
+            [LoadDiagnostic::UnknownField(
+                agent_skills::UnknownField::new("disable-model-invocation")
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn both_policies_agree_on_conforming_skills() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TempDir::new()?;
+        let dir = write_skill(&temp, "my-skill", "name: my-skill\ndescription: Test.")?;
+        assert_eq!(
+            load_skill(&dir, LoadPolicy::Strict)?,
+            load_skill(&dir, LoadPolicy::Lenient)?
+        );
+        Ok(())
     }
 
     #[test]

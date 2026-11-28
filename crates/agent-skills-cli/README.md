@@ -47,6 +47,26 @@ Accepts a skill directory, a path to `SKILL.md`, or `-` to read paths from stdin
 
 **Note:** The `name` field in SKILL.md must match the parent directory name. A skill in `./my-skill/SKILL.md` must have `name: my-skill`.
 
+#### Runtime-specific fields (`--lenient`)
+
+Strict validation accepts only the six top-level fields in the specification: `name`, `description`, `license`, `compatibility`, `metadata`, and `allowed-tools`. Misspellings get a suggestion:
+
+```
+✗ Error: failed to load skill at './my-skill': unknown frontmatter field 'descripton' (did you mean 'description'?); the specification allows only name, description, license, compatibility, metadata, allowed-tools
+```
+
+Agent runtimes read their own top-level fields, such as Claude Code's `disable-model-invocation`. Moving those into `metadata` would hide them from the runtime, so validate such skills with `--lenient` instead:
+
+```bash
+agent-skills validate --lenient ./my-skill
+```
+```
+⚠ Warning: unknown frontmatter field 'disable-model-invocation' is not defined by the Agent Skills specification and was ignored (./my-skill)
+✓ my-skill (./my-skill)
+```
+
+`--lenient` reports unknown top-level fields, overlong names, and directory-name mismatches as warnings and exits 0. Malformed YAML, missing or invalid required fields, and invalid optional fields still fail. Warnings go to stderr, as JSON objects when `--json` is set, and are shown even with `-q`.
+
 ### list
 
 Discover skills in a directory:
@@ -59,7 +79,7 @@ data-analysis    Analyze datasets and generate reports...
 pdf-processing   Extract text from PDFs, fill forms...
 ```
 
-Options: `--recursive` to search subdirectories, `--check` to validate each skill, `--long` for full details.
+Options: `--recursive` to search subdirectories, `--check` to validate each skill, `--long` for full details, `--lenient` to include skills with runtime-specific fields (marked `⚠` under `--check`, with warnings shown by `--long` and `--json`).
 
 ### read-properties
 

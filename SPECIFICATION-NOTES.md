@@ -10,7 +10,9 @@ The written [format specification](https://agentskills.io/specification) defines
 
 Unknown top-level fields should produce actionable errors in strict validation so misspellings do not silently discard data. Additional properties belong inside metadata. This strictness matches the reference validator; it is not a newly added format constraint.
 
-The [client integration guide](https://agentskills.io/client-implementation/adding-skills-support#lenient-validation) recommends optionally loading usable skills with diagnostics for cosmetic problems such as directory mismatches or overlong names. Such a policy must be explicit and separate from strict validation. It does not change the format requirements.
+Agent runtimes define their own top-level fields, such as `disable-model-invocation`, which they read only at the top level. These fields are extensions, not misspellings, and moving them into metadata changes their meaning. Lenient loading, and the CLI `--lenient` flag, therefore report unknown top-level fields as warnings. Strict validation still rejects them.
+
+The [client integration guide](https://agentskills.io/client-implementation/adding-skills-support#lenient-validation) recommends optionally loading usable skills with diagnostics for cosmetic problems such as directory mismatches or overlong names. Runtime-specific top-level fields are handled the same way. Such a policy must be explicit and separate from strict validation. It does not change the format requirements.
 
 ## Updating the baseline
 

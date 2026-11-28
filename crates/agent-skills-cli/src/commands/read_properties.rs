@@ -74,9 +74,9 @@ pub fn run(
     let skill_path = read_path(path_arg)?;
     let skill_path = super::resolve_skill_path(&skill_path)?;
 
-    let dir = SkillDirectory::load(&skill_path).map_err(|e| CliError::LoadError {
+    let dir = SkillDirectory::load(&skill_path).map_err(|source| CliError::LoadError {
         path: skill_path.clone(),
-        message: e.to_string(),
+        source,
     })?;
 
     let skill = dir.skill();

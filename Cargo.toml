@@ -9,7 +9,6 @@ members = [
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Govcraft/agent-skills"
-homepage = "https://github.com/Govcraft/agent-skills"
 authors = ["Roland Rodriguez <roland@govcraft.ai>"]
 
 [workspace.lints.rust]

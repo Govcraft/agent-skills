@@ -8,6 +8,7 @@ use crate::allowed_tools::AllowedTools;
 use crate::compatibility::Compatibility;
 use crate::description::SkillDescription;
 use crate::error::ParseError;
+use crate::fields::{UnknownField, unknown_fields};
 use crate::frontmatter::Frontmatter;
 use crate::metadata::Metadata;
 use crate::name::SkillName;
@@ -173,9 +174,12 @@ fn find_closing_delimiter(content: &str) -> Option<usize> {
     None
 }
 
-/// Internal struct for YAML deserialization.
+/// Internal struct for YAML deserialization of known fields.
+///
+/// Unknown top-level fields are ignored here and detected separately by
+/// [`parse_raw_frontmatter`], so strict and lenient policies can differ.
 #[derive(Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(rename_all = "kebab-case")]
 pub struct RawFrontmatter {
     pub name: Option<String>,
     pub description: Option<String>,
@@ -185,16 +189,50 @@ pub struct RawFrontmatter {
     pub allowed_tools: Option<String>,
 }
 
-/// Deserializes known frontmatter fields without validating domain values.
-pub fn parse_raw_frontmatter(yaml: &str) -> Result<RawFrontmatter, ParseError> {
-    serde_yml::from_str(yaml).map_err(|error| ParseError::InvalidYaml {
-        message: error.to_string(),
-    })
+/// Frontmatter split into known fields and unknown top-level fields.
+pub struct ParsedFrontmatter {
+    /// Known fields, not yet validated.
+    pub raw: RawFrontmatter,
+    /// Top-level fields outside the specification, in document order.
+    pub unknown: Vec<UnknownField>,
 }
 
-/// Parses frontmatter from YAML content.
+/// Lists unknown top-level fields after checking that the YAML parses.
+fn detect_unknown_fields(yaml: &str) -> Result<Vec<UnknownField>, ParseError> {
+    let value: serde_yml::Value =
+        serde_yml::from_str(yaml).map_err(|error| invalid_yaml(&error))?;
+    Ok(unknown_fields(&value))
+}
+
+/// Deserializes known frontmatter fields without validating domain values.
+fn deserialize_known_fields(yaml: &str) -> Result<RawFrontmatter, ParseError> {
+    serde_yml::from_str(yaml).map_err(|error| invalid_yaml(&error))
+}
+
+/// Converts a YAML error into a parse error.
+fn invalid_yaml(error: &serde_yml::Error) -> ParseError {
+    ParseError::InvalidYaml {
+        message: error.to_string(),
+    }
+}
+
+/// Deserializes known fields and collects unknown top-level fields.
+///
+/// Unknown fields are returned rather than rejected so that callers can apply
+/// their own policy.
+pub fn parse_raw_frontmatter(yaml: &str) -> Result<ParsedFrontmatter, ParseError> {
+    let unknown = detect_unknown_fields(yaml)?;
+    let raw = deserialize_known_fields(yaml)?;
+    Ok(ParsedFrontmatter { raw, unknown })
+}
+
+/// Parses frontmatter from YAML content, rejecting unknown fields.
 fn parse_frontmatter(yaml: &str) -> Result<Frontmatter, ParseError> {
-    let raw = parse_raw_frontmatter(yaml)?;
+    let unknown = detect_unknown_fields(yaml)?;
+    if !unknown.is_empty() {
+        return Err(ParseError::UnknownFields(unknown));
+    }
+    let raw = deserialize_known_fields(yaml)?;
 
     // Validate required fields
     let name_str = raw.name.ok_or(ParseError::MissingField { field: "name" })?;
@@ -270,13 +308,46 @@ mod tests {
 
     #[test]
     fn rejects_unknown_frontmatter_fields_with_actionable_errors() {
-        for unknown in ["invented-field", "descripton", "allowed_tools"] {
+        for (unknown, suggestion) in [
+            ("invented-field", None),
+            ("disable-model-invocation", None),
+            ("descripton", Some("description")),
+            ("allowed_tools", Some("allowed-tools")),
+        ] {
             let content =
                 format!("---\nname: test-skill\ndescription: Test.\n{unknown}: value\n---\n");
             let result = Skill::parse(&content);
-            assert!(matches!(result, Err(ParseError::InvalidYaml { message })
-                if message.contains(unknown) && message.contains("expected") && message.contains("description")));
+            assert_eq!(
+                result,
+                Err(ParseError::UnknownFields(vec![UnknownField::new(unknown)]))
+            );
+            if let Err(error) = result {
+                let message = error.to_string();
+                assert!(message.contains(unknown), "{message}");
+                assert!(message.contains("allowed-tools"), "{message}");
+                assert_eq!(
+                    suggestion
+                        .is_some_and(|known| message.contains(&format!("did you mean '{known}'"))),
+                    suggestion.is_some(),
+                    "{message}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn unknown_fields_are_reported_before_known_field_errors() {
+        let result = Skill::parse("---\nname: test-skill\nmodel: opus\nmetadata: [bad]\n---\n");
+        assert_eq!(
+            result,
+            Err(ParseError::UnknownFields(vec![UnknownField::new("model")]))
+        );
+    }
+
+    #[test]
+    fn invalid_yaml_takes_precedence_over_unknown_fields() {
+        let result = Skill::parse("---\nname: test-skill\nmodel [bad\n---\n");
+        assert!(matches!(result, Err(ParseError::InvalidYaml { .. })));
     }
 
     #[test]

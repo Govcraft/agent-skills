@@ -86,7 +86,9 @@ mod tests {
     fn exit_code_from_load_error_is_validation_error() {
         let err = CliError::LoadError {
             path: PathBuf::from("/test"),
-            message: "test".to_string(),
+            source: agent_skills::LoadError::SkillFileNotFound {
+                path: "/test".to_string(),
+            },
         };
         assert_eq!(ExitCode::from(&err), ExitCode::ValidationError);
     }

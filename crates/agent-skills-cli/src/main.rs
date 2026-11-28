@@ -15,6 +15,7 @@ mod error;
 mod exit_code;
 mod output_format;
 mod output_mode;
+mod warning;
 pub mod xml;
 
 use std::path::PathBuf;
@@ -23,7 +24,8 @@ use std::process::ExitCode as StdExitCode;
 use clap::{Parser, Subcommand};
 
 use color::ColorConfig;
-use commands::list::ListOutputMode;
+use commands::LoadPolicy;
+use commands::list::{CheckMode, ListOutputMode};
 use error::CliError;
 use exit_code::ExitCode;
 use output_format::OutputFormat;
@@ -136,12 +138,19 @@ enum Commands {
     #[command(after_help = r#"Examples:
   agent-skills validate ./my-skill
   agent-skills validate ./my-skill/SKILL.md
+  agent-skills validate --lenient ./my-skill
   find ./skills -name SKILL.md | agent-skills validate -
   agent-skills check ./my-skill"#)]
     Validate {
         /// Path to skill directory or SKILL.md file, or "-" to read from stdin
         #[arg(default_value = ".")]
         skill_path: String,
+
+        /// Accept runtime-specific top-level fields (such as
+        /// `disable-model-invocation`), overlong names, and directory-name
+        /// mismatches, reporting each as a warning instead of an error
+        #[arg(long)]
+        lenient: bool,
     },
 
     /// Read skill properties as JSON/YAML/TOML
@@ -183,6 +192,7 @@ enum Commands {
   agent-skills list --long ./skills
   agent-skills list --check ./skills
   agent-skills list --failed ./skills
+  agent-skills list --check --lenient ./skills
   agent-skills list --paths ./skills | xargs -I{} ls {}
   agent-skills list --names ./skills
   agent-skills ls -r ./
@@ -215,6 +225,11 @@ enum Commands {
         /// Show only names (for scripting)
         #[arg(short, long, conflicts_with_all = ["long", "paths"])]
         names: bool,
+
+        /// Load skills leniently: accept runtime-specific top-level fields,
+        /// overlong names, and directory-name mismatches with warnings
+        #[arg(long)]
+        lenient: bool,
     },
 }
 
@@ -252,9 +267,15 @@ fn run_command(
     color_config: ColorConfig,
 ) -> Result<(), CliError> {
     match command {
-        Commands::Validate { skill_path } => {
-            commands::validate::run(skill_path, output_mode, color_config)
-        }
+        Commands::Validate {
+            skill_path,
+            lenient,
+        } => commands::validate::run(
+            skill_path,
+            LoadPolicy::from_lenient_flag(*lenient),
+            output_mode,
+            color_config,
+        ),
         Commands::ReadProperties {
             skill_path,
             format,
@@ -271,10 +292,9 @@ fn run_command(
             long,
             paths,
             names,
+            lenient,
         } => {
             let list_mode = determine_list_mode(*long, *paths, *names);
-            // --failed implies --check
-            let validate = *check || *failed;
             // Disable colors for scripting modes
             let effective_color = if list_mode == ListOutputMode::PathsOnly
                 || list_mode == ListOutputMode::NamesOnly
@@ -286,8 +306,8 @@ fn run_command(
             commands::list::run(
                 directory,
                 *recursive,
-                validate,
-                *failed,
+                CheckMode::from_flags(*check, *failed),
+                LoadPolicy::from_lenient_flag(*lenient),
                 list_mode,
                 output_mode,
                 effective_color,
@@ -359,6 +379,7 @@ mod tests {
             error: ErrorOptions { json: true },
             command: Commands::Validate {
                 skill_path: ".".to_string(),
+                lenient: false,
             },
         };
         assert_eq!(cli.output_mode(), OutputMode::Json);
@@ -375,6 +396,7 @@ mod tests {
             error: ErrorOptions { json: true },
             command: Commands::Validate {
                 skill_path: ".".to_string(),
+                lenient: false,
             },
         };
         assert_eq!(cli.output_mode(), OutputMode::Json);

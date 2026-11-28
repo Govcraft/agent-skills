@@ -4,6 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+use agent_skills::ParseError;
 use serde::Serialize;
 
 /// Error codes for structured error output.
@@ -36,8 +37,8 @@ pub enum CliError {
     LoadError {
         /// The path to the skill directory.
         path: PathBuf,
-        /// The error message from the loader.
-        message: String,
+        /// The error from the loader.
+        source: agent_skills::LoadError,
     },
     /// Failed to serialize output.
     SerializationError {
@@ -82,6 +83,12 @@ impl CliError {
         match self {
             Self::PathNotFound { .. } => {
                 "Ensure the path points to a valid skill directory containing SKILL.md."
+            }
+            Self::LoadError {
+                source: agent_skills::LoadError::ParseError(ParseError::UnknownFields(_)),
+                ..
+            } => {
+                "Fix misspelled field names and move custom properties into 'metadata'. To accept runtime-specific fields such as 'disable-model-invocation' with warnings, run 'validate' or 'list' with --lenient."
             }
             Self::LoadError { .. } => {
                 "Check that SKILL.md contains valid YAML frontmatter with 'name' and 'description' fields."
@@ -148,8 +155,8 @@ impl fmt::Display for CliError {
             Self::PathNotFound { path } => {
                 write!(f, "path not found: '{}'", path.display())
             }
-            Self::LoadError { path, message } => {
-                write!(f, "failed to load skill at '{}': {message}", path.display())
+            Self::LoadError { path, source } => {
+                write!(f, "failed to load skill at '{}': {source}", path.display())
             }
             Self::SerializationError { message } => {
                 write!(f, "serialization error: {message}")
@@ -175,7 +182,14 @@ impl fmt::Display for CliError {
     }
 }
 
-impl std::error::Error for CliError {}
+impl std::error::Error for CliError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::LoadError { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
 
 impl From<io::Error> for CliError {
     fn from(error: io::Error) -> Self {
@@ -205,7 +219,9 @@ mod tests {
     fn load_error_display_includes_path_and_message() {
         let error = CliError::LoadError {
             path: PathBuf::from("/skill/path"),
-            message: "SKILL.md not found".to_string(),
+            source: agent_skills::LoadError::SkillFileNotFound {
+                path: "/skill/path".to_string(),
+            },
         };
         let msg = error.to_string();
         assert!(msg.contains("/skill/path"));
@@ -286,7 +302,9 @@ mod tests {
         assert_eq!(
             CliError::LoadError {
                 path: PathBuf::new(),
-                message: String::new()
+                source: agent_skills::LoadError::SkillFileNotFound {
+                    path: String::new()
+                }
             }
             .code(),
             ErrorCode::LoadError
@@ -329,9 +347,23 @@ mod tests {
     fn load_error_suggestion_mentions_yaml_frontmatter() {
         let err = CliError::LoadError {
             path: PathBuf::from("/test"),
-            message: String::new(),
+            source: agent_skills::LoadError::ParseError(ParseError::MissingFrontmatter),
         };
         assert!(err.suggestion().contains("YAML frontmatter"));
+    }
+
+    #[test]
+    fn unknown_field_suggestion_explains_metadata_and_lenient_mode() {
+        let err = CliError::LoadError {
+            path: PathBuf::from("/test"),
+            source: agent_skills::LoadError::ParseError(ParseError::UnknownFields(vec![
+                agent_skills::UnknownField::new("disable-model-invocation"),
+            ])),
+        };
+        let suggestion = err.suggestion();
+        assert!(suggestion.contains("metadata"));
+        assert!(suggestion.contains("--lenient"));
+        assert!(err.to_string().contains("unknown frontmatter field"));
     }
 
     #[test]
