@@ -77,6 +77,8 @@
 //! - [`Metadata`] - Arbitrary key-value metadata
 //! - [`AllowedTools`] - Pre-approved tool list (experimental)
 //! - [`SkillDirectory`] - A loaded skill directory with file access
+//! - [`LenientSkillDirectory`] - A skill directory loaded with nonfatal diagnostics
+//! - [`UnknownField`] - A top-level frontmatter field outside the specification
 //!
 //! # Errors
 //!
@@ -90,6 +92,7 @@ mod allowed_tools;
 mod compatibility;
 mod description;
 mod error;
+mod fields;
 mod frontmatter;
 mod lenient;
 mod loader;
@@ -102,6 +105,7 @@ pub use allowed_tools::AllowedTools;
 pub use compatibility::{Compatibility, CompatibilityError};
 pub use description::{SkillDescription, SkillDescriptionError};
 pub use error::{LoadError, ParseError};
+pub use fields::UnknownField;
 pub use frontmatter::{Frontmatter, FrontmatterBuilder};
 pub use lenient::{LenientSkill, LenientSkillDirectory, LoadDiagnostic};
 pub use loader::SkillDirectory;
