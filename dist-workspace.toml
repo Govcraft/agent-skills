@@ -21,3 +21,7 @@ publish-jobs = ["npm"]
 npm-package = "@govcraft/agent-skills"
 # Allow manual edits to generated workflow files
 allow-dirty = ["ci"]
+
+# GitHub retired the macos-14 arm64 image that dist 0.30.3 selects by default.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
