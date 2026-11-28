@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (CLI) / 0.4.0 (library) - 2026-11-28
+
+## Runtime-specific frontmatter fields
+
+This release lets skills that carry agent-runtime settings, such as Claude Code's `disable-model-invocation`, pass validation with warnings under the new `--lenient` flag. Strict validation remains the default, and its unknown-field errors now name every field and suggest fixes for misspellings.
 
 ### Changes
 
@@ -12,7 +16,7 @@
 
 ### Compatibility
 
-`ParseError` gains a variant and is now `#[non_exhaustive]`, a breaking change for exhaustive matches. Callers that matched unknown fields as `ParseError::InvalidYaml` should match `ParseError::UnknownFields`. `SkillDirectory::load_lenient` now accepts unknown top-level fields. The 0.5.0 advice to move custom fields into `metadata` does not apply to fields that an agent runtime reads at the top level; use lenient loading for those.
+The library is version 0.4.0 and the CLI is version 0.6.0. `ParseError` gains a variant and is now `#[non_exhaustive]`, a breaking change for exhaustive matches. Callers that matched unknown fields as `ParseError::InvalidYaml` should match `ParseError::UnknownFields`. `SkillDirectory::load_lenient` now accepts unknown top-level fields. The 0.5.0 advice to move custom fields into `metadata` does not apply to fields that an agent runtime reads at the top level; use lenient loading for those.
 
 ## 0.5.0 (CLI) / 0.3.0 (library) - 2026-10-14
 
